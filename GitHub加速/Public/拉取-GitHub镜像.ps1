@@ -7,8 +7,8 @@
 	拉取目标分支（不指定则为与本地当前分支同名的远端分支）的最新提交，
 	成功后自动切换到该分支（本地无此分支时自动创建）并执行快进合并（--ff-only），而不是停留在当前分支。
 	若快进合并失败（如本地与远程历史分叉），会交互式询问是否强行用远程版本覆盖本地分支（默认否）。
-	拉取成功后自动刷新远程跟踪引用并为该分支建立对远程的跟踪关系（利用 FETCH_HEAD 更新，
-	不需要直连 GitHub），以后即可直接使用 git pull/push。
+	拉取成功后自动刷新远程跟踪引用，并把该分支的跟踪关系统一改为刚拉取的远程
+	（利用 FETCH_HEAD 更新，不需要直连 GitHub），以后 git pull/push 都面向该远程。
 .PARAMETER 仓库目录
 	本地仓库目录，默认为当前工作目录。
 .PARAMETER 镜像站前缀
@@ -167,15 +167,18 @@ function 拉取-GitHub镜像 {
 			}
 		}
 
-		# 为拉取的分支建立跟踪关系（引用已在上方刷新为 FETCH_HEAD）
+		# 跟踪关系跟随本次拉取：既然已切到刚拉取的分支、内容也来自该远程，
+		# 跟踪就应对齐到它，否则 git pull/push 仍指向旧远程、与刚拉的内容脱节。
 		$上游 = 尝试读取-Git文本 @("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}")
-		if ([string]::IsNullOrWhiteSpace($上游)) {
-			Write-Host "为分支 $目标分支 建立跟踪关系：$目标分支 -> $远程名/$目标分支 ..."
+		if ($上游 -ne "$远程名/$目标分支") {
 			执行-Git命令 @("branch", "--set-upstream-to=$远程名/$目标分支", $目标分支)
-			Write-Host "已建立跟踪，以后可直接使用 git pull/push。"
-		}
-		elseif ($上游 -ne "$远程名/$目标分支") {
-			Write-Host "提示：分支 $目标分支 跟踪的是 $上游，本次从 $远程名 拉取。git status 中相对 $上游 的提交差异是真实差异，如需改为与 $远程名/$目标分支 比较可运行：git branch -u $远程名/$目标分支" -ForegroundColor DarkGray
+			if ([string]::IsNullOrWhiteSpace($上游)) {
+				Write-Host "已为分支 $目标分支 建立跟踪：$目标分支 -> $远程名/$目标分支" -ForegroundColor Green
+			}
+			else {
+				Write-Host "已将分支 $目标分支 的跟踪从 $上游 改为 $远程名/$目标分支" -ForegroundColor Green
+			}
+			Write-Host "以后 git pull/push 将面向 $远程名。"
 		}
 
 		$最新提交 = 读取-Git文本 @("log", "-1", "--pretty=format:%h %s")
