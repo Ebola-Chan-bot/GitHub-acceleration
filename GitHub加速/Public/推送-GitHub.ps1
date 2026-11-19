@@ -218,6 +218,9 @@ function 推送-GitHub {
 
 	Push-Location $仓库目录
 		try {
+		# 先初始化，确保 finally 中读取时必有值：非 git 目录等早期失败会在本变量赋值前抛出，若未初始化，StrictMode下 finally 读未设置变量会抛误导性错误、掩盖 git 的真实报错。
+		$自动跳过LFS = $false
+
 		$分支 = 读取-Git文本 @("branch", "--show-current")
 		if ([string]::IsNullOrWhiteSpace($分支)) {
 			throw "当前处于分离 HEAD 状态，无法执行推送。"
@@ -257,7 +260,6 @@ function 推送-GitHub {
 			Write-Host "将通过已记住的代理推送：$使用代理"
 		}
 
-		$自动跳过LFS = $false
 		if ((是-LFS仓库) -and -not (LFS推送范围有改动)) {
 			$env:GIT_LFS_SKIP_PUSH = "1"
 			$自动跳过LFS = $true
