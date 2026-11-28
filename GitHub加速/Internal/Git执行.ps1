@@ -46,8 +46,60 @@ function 尝试-Git命令 {
 		[string]$代理 = ""
 	)
 
-	& git @(组成-Git参数 $参数 $代理)
-	return $LASTEXITCODE -eq 0
+	# 原生命令的标准输出若直接进入成功输出流，会与布尔返回值一起组成数组，导致调用方把失败误判为成功。
+	& git @(组成-Git参数 $参数 $代理) | Out-Host
+	return ($LASTEXITCODE -eq 0)
+}
+
+<#
+.SYNOPSIS
+	找出同时存在本地改动和目标提交变更、因而可能阻止快进合并的文件。
+.DESCRIPTION
+	不依赖 git 错误文本的语言或格式，而是分别比较本地改动、未跟踪文件与 HEAD 到目标提交的文件差异，取交集返回。检测失败时返回空数组，由调用方保守中止，不执行覆盖。
+#>
+function 获取-阻止快进文件 {
+	param(
+		[Parameter(Mandatory = $true)]
+		[string]$目标提交
+	)
+
+	$远端更改文本 = 尝试读取-Git文本 @("diff", "--name-only", "HEAD", $目标提交, "--")
+	$本地更改文本 = 尝试读取-Git文本 @("diff", "--name-only", "HEAD", "--")
+	$未跟踪文本 = 尝试读取-Git文本 @("ls-files", "--others", "--exclude-standard")
+	$远端更改 = @($远端更改文本 -split '\r?\n' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+	$本地更改 = @($本地更改文本 -split '\r?\n' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+	$未跟踪 = @($未跟踪文本 -split '\r?\n' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+	$本地候选 = @($本地更改) + @($未跟踪)
+	return @($本地候选 | Where-Object { $远端更改 -contains $_ } | Select-Object -Unique)
+}
+
+<#
+.SYNOPSIS
+	放弃指定文件的本地改动，为重试快进合并做准备。
+.DESCRIPTION
+	HEAD 中已有的文件同时恢复到 HEAD 的暂存区和工作区版本；仅存在于暂存区的新增文件从暂存区和工作区删除；未跟踪文件通过 git clean 定点删除。所有路径均使用字面 pathspec，避免通配符扩大影响范围。
+#>
+function 放弃-本地文件修改 {
+	param(
+		[Parameter(Mandatory = $true)]
+		[string[]]$文件列表
+	)
+
+	foreach ($文件 in $文件列表) {
+		$HEAD对象类型 = 尝试读取-Git文本 @("cat-file", "-t", "HEAD:$文件")
+		if (-not [string]::IsNullOrWhiteSpace($HEAD对象类型)) {
+			执行-Git命令 @("checkout", "HEAD", "--", ":(literal)$文件")
+		}
+		else {
+			$已跟踪 = 尝试读取-Git文本 @("ls-files", "--", ":(literal)$文件")
+			if (-not [string]::IsNullOrWhiteSpace($已跟踪)) {
+				执行-Git命令 @("rm", "-f", "--", ":(literal)$文件")
+			}
+			else {
+				执行-Git命令 @("clean", "-f", "--", ":(literal)$文件")
+			}
+		}
+	}
 }
 
 <#

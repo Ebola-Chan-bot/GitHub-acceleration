@@ -2,13 +2,7 @@
 .SYNOPSIS
 	通过多个 GitHub 镜像站点自动尝试 git fetch，按历史成功率智能排序，并自动切换到拉取的分支。
 .DESCRIPTION
-	自动检测指定仓库的远程地址，通过多个镜像代理站点依次尝试 git fetch，
-	并根据历史成功/失败记录智能排序，优先使用成功率最高的镜像。
-	拉取目标分支（不指定则为与本地当前分支同名的远端分支）的最新提交，
-	成功后自动切换到该分支（本地无此分支时自动创建）并执行快进合并（--ff-only），而不是停留在当前分支。
-	若快进合并失败（如本地与远程历史分叉），会交互式询问是否强行用远程版本覆盖本地分支（默认否）。
-	拉取成功后自动刷新远程跟踪引用，并把该分支的跟踪关系统一改为刚拉取的远程
-	（利用 FETCH_HEAD 更新，不需要直连 GitHub），以后 git pull/push 都面向该远程。
+	自动检测指定仓库的远程地址，通过多个镜像代理站点依次尝试 git fetch，并根据历史成功/失败记录智能排序，优先使用成功率最高的镜像。拉取目标分支（不指定则为与本地当前分支同名的远端分支）的最新提交，成功后自动切换到该分支（本地无此分支时自动创建）并执行快进合并（--ff-only），而不是停留在当前分支。若本地文件改动阻止快进，会列出相关文件并交互式询问是否仅覆盖这些文件；若本地与远程历史分叉，则询问是否强行用远程版本覆盖整个本地分支（均默认否）。拉取成功后自动刷新远程跟踪引用，并把该分支的跟踪关系统一改为刚拉取的远程（利用 FETCH_HEAD 更新，不需要直连 GitHub），以后 git pull/push 都面向该远程。
 .PARAMETER 仓库目录
 	本地仓库目录，默认为当前工作目录。
 .PARAMETER 镜像站前缀
@@ -145,24 +139,59 @@ function 拉取-GitHub镜像 {
 			}
 
 			Write-Host "将分支 $目标分支 快进到镜像中的最新提交..."
-			$快进成功 = 尝试-Git命令 @("merge", "--ff-only", "FETCH_HEAD")
+			$合并结果 = Git执行并区分取消 @("merge", "--ff-only", "FETCH_HEAD")
 
-			if (-not $快进成功) {
-				Write-Host "快进合并失败（常见原因：本地与远程历史分叉、存在未解决的合并冲突或未提交修改）。" -ForegroundColor Yellow
+			if (-not $合并结果.成功) {
+				$未完成合并 = 尝试读取-Git文本 @("rev-parse", "--verify", "--quiet", "MERGE_HEAD")
+				if (-not [string]::IsNullOrWhiteSpace($未完成合并)) {
+					throw "存在尚未完成的合并，请先解决冲突并提交，或执行 git merge --abort 后再拉取。未覆盖任何文件。"
+				}
+
+				$可快进 = 尝试-Git命令 @("merge-base", "--is-ancestor", "HEAD", "FETCH_HEAD")
+				$待覆盖文件 = @()
+				if ($可快进) {
+					$待覆盖文件 = @(获取-阻止快进文件 "FETCH_HEAD")
+				}
+
+				if ($可快进 -and $待覆盖文件.Count -eq 0) {
+					throw "快进合并失败，但未发现会被远端变更覆盖的本地文件。为避免误删，未执行覆盖；请根据上方 git 输出手动处理。"
+				}
+
+				if ($待覆盖文件.Count -gt 0) {
+					Write-Host "以下本地文件阻止了快进合并：" -ForegroundColor Yellow
+					foreach ($文件 in $待覆盖文件) {
+						Write-Host "  $文件" -ForegroundColor Yellow
+					}
+					$覆盖提示 = "是否放弃上述文件的本地改动并用镜像版本覆盖？（未跟踪文件将被删除，其它文件和本地提交不受影响）[y/N]"
+				}
+				else {
+					Write-Host "本地与远程历史已分叉，无法快进合并。" -ForegroundColor Yellow
+					$覆盖提示 = "是否强行用远程版本覆盖整个本地分支？（本地提交及未提交修改将丢失）[y/N]"
+				}
+
 				$选择 = $null
 				while ($null -eq $选择 -or $选择 -notmatch "^[yYnN]$") {
-					$输入 = Read-Host "是否强行用远程版本覆盖本地？（本地提交及未提交修改将丢失，未跟踪文件保留）[y/N]"
+					$输入 = Read-Host $覆盖提示
 					if ([string]::IsNullOrWhiteSpace($输入)) { $选择 = "n" }
 					else { $选择 = $输入.Substring(0, 1) }
 				}
 
-				if ($选择 -match "^[yY]$") {
-					Write-Host "正在用远程版本覆盖本地分支..."
-					执行-Git命令 @("reset", "--hard", "FETCH_HEAD")
-					Write-Host "提示：未跟踪文件仍保留在工作区，如不需要请自行清理。" -ForegroundColor DarkGray
+				if ($选择 -notmatch "^[yY]$") {
+					if ($待覆盖文件.Count -gt 0) {
+						throw "已取消覆盖，上述文件的本地改动均保留。"
+					}
+					throw "已取消覆盖，本地分支未发生变化。"
+				}
+
+				if ($待覆盖文件.Count -gt 0) {
+					放弃-本地文件修改 $待覆盖文件
+					Write-Host "已放弃上述文件的本地改动，正在重试快进合并..."
+					执行-Git命令 @("merge", "--ff-only", "FETCH_HEAD")
 				}
 				else {
-					throw "已取消覆盖，本地分支未发生变化。"
+					Write-Host "正在用远程版本覆盖本地分支..."
+					执行-Git命令 @("reset", "--hard", "FETCH_HEAD")
+					Write-Host "提示：其它未跟踪文件仍保留在工作区，如不需要请自行清理。" -ForegroundColor DarkGray
 				}
 			}
 		}
