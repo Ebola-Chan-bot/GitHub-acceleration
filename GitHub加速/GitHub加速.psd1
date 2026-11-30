@@ -4,7 +4,7 @@
 @{
 
     # 模块版本
-    ModuleVersion     = '1.4.0'
+    ModuleVersion     = '1.4.1'
 
     # 模块 GUID
     GUID              = '120952b7-5ab7-4f8c-bb27-3aa50bf5929f'
@@ -70,7 +70,7 @@
             Tags         = @('git', 'GitHub', '代理', '提取', '拉取', '镜像', '加速', '中国')
             LicenseUri   = 'https://opensource.org/licenses/MIT'
             ProjectUri   = 'https://github.com/Ebola-Chan-bot/GitHub-Acceleration'
-            ReleaseNotes = '修复拉取后没有自动切换到远程分支的问题。拉取和克隆的 -分支 参数新增 TAB 补全。拉取-GitHub镜像 不指定 -分支 时改为拉取与本地当前分支同名的远端分支。新增 恢复-GitHub文件，可将指定提交中的普通文件或 Git LFS 文件恢复到指定路径。'
+            ReleaseNotes = '推送后自动跟踪'
         }
     }
 }
