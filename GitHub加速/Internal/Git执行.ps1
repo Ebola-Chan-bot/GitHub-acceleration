@@ -53,9 +53,97 @@ function 尝试-Git命令 {
 
 <#
 .SYNOPSIS
+	以 UTF-8 原始字节读取 Git 的 NUL 分隔路径输出。
+.DESCRIPTION
+	自动为参数添加 -z，绕过 core.quotePath 对中文等路径的八进制转义，并正确保留路径中的空格、引号和换行。标准输出与错误输出并发读取，避免管道缓冲区填满造成等待。Git 命令失败或路径不是有效 UTF-8 时抛错，调用方中止而不会执行覆盖。
+#>
+function 读取-Git路径列表 {
+	param(
+		[Parameter(Mandatory = $true)]
+		[string[]]$参数,
+
+		[Parameter()]
+		[AllowEmptyString()]
+		[string]$代理 = ""
+	)
+
+	$进程 = $null
+	$输出缓冲区 = $null
+	$错误缓冲区 = $null
+	try {
+		# -z 必须位于子命令之后、可能存在的 -- 之前；追加到末尾会被 diff 当作路径参数。
+		$路径参数 = @($参数[0], "-z") + @($参数 | Select-Object -Skip 1)
+		$完整参数 = 组成-Git参数 $路径参数 $代理
+		# Windows PowerShell 5.1 的 ProcessStartInfo 没有 ArgumentList；按 Windows 原生命令行规则逐个引用参数，中文路径不经过控制台文本编码转换。
+		$参数字符串 = @($完整参数 | ForEach-Object {
+			if (-not [string]::IsNullOrEmpty($_) -and $_ -notmatch '[\s"]') {
+				$_
+			}
+			else {
+				$已引用 = [regex]::Replace($_, '(\\*)"', '$1$1\"')
+				$已引用 = [regex]::Replace($已引用, '(\\+)$', '$1$1')
+				'"' + $已引用 + '"'
+			}
+		}) -join ' '
+		$启动信息 = [System.Diagnostics.ProcessStartInfo]::new()
+		$启动信息.FileName = (Get-Command git -CommandType Application).Source
+		$启动信息.Arguments = $参数字符串
+		$启动信息.UseShellExecute = $false
+		$启动信息.RedirectStandardOutput = $true
+		$启动信息.RedirectStandardError = $true
+		$启动信息.CreateNoWindow = $true
+		# .NET 子进程不会自动跟随 PowerShell 的 Push-Location，必须显式传入当前文件系统目录，否则会在模块工作区而非目标仓库中运行。
+		$启动信息.WorkingDirectory = (Get-Location).ProviderPath
+		$进程 = [System.Diagnostics.Process]::new()
+		$进程.StartInfo = $启动信息
+		if (-not $进程.Start()) {
+			throw "无法启动 git 以读取路径。"
+		}
+		$输出缓冲区 = [System.IO.MemoryStream]::new()
+		$错误缓冲区 = [System.IO.MemoryStream]::new()
+		$输出任务 = $进程.StandardOutput.BaseStream.CopyToAsync($输出缓冲区)
+		$错误任务 = $进程.StandardError.BaseStream.CopyToAsync($错误缓冲区)
+		$进程.WaitForExit()
+		[System.Threading.Tasks.Task]::WaitAll(@($输出任务, $错误任务))
+		if ($进程.ExitCode -ne 0) {
+			$错误文本 = [System.Text.Encoding]::UTF8.GetString($错误缓冲区.ToArray()).Trim()
+			throw "git 读取路径失败：$错误文本"
+		}
+
+		$字节 = $输出缓冲区.ToArray()
+		$UTF8 = [System.Text.UTF8Encoding]::new($false, $true)
+		$路径列表 = [System.Collections.Generic.List[string]]::new()
+		$起点 = 0
+		for ($索引 = 0; $索引 -lt $字节.Length; $索引++) {
+			if ($字节[$索引] -ne 0) {
+				continue
+			}
+			$路径列表.Add($UTF8.GetString($字节, $起点, $索引 - $起点))
+			$起点 = $索引 + 1
+		}
+		if ($起点 -ne $字节.Length) {
+			throw "git 的 NUL 分隔路径输出不完整。"
+		}
+		return @($路径列表)
+	}
+	finally {
+		if ($null -ne $进程) {
+			$进程.Dispose()
+		}
+		if ($null -ne $输出缓冲区) {
+			$输出缓冲区.Dispose()
+		}
+		if ($null -ne $错误缓冲区) {
+			$错误缓冲区.Dispose()
+		}
+	}
+}
+
+<#
+.SYNOPSIS
 	找出同时存在本地改动和目标提交变更、因而可能阻止快进合并的文件。
 .DESCRIPTION
-	不依赖 git 错误文本的语言或格式，而是分别比较本地改动、未跟踪文件与 HEAD 到目标提交的文件差异，取交集返回。检测失败时返回空数组，由调用方保守中止，不执行覆盖。
+	不依赖 git 错误文本的语言或格式，而是分别比较本地改动、未跟踪文件与 HEAD 到目标提交的文件差异，取交集返回。路径使用原始 UTF-8 字节和 NUL 分隔，避免中文被转义成不存在的文件名。检测失败时抛错，调用方保守中止，不执行覆盖。
 #>
 function 获取-阻止快进文件 {
 	param(
@@ -63,12 +151,9 @@ function 获取-阻止快进文件 {
 		[string]$目标提交
 	)
 
-	$远端更改文本 = 尝试读取-Git文本 @("diff", "--name-only", "HEAD", $目标提交, "--")
-	$本地更改文本 = 尝试读取-Git文本 @("diff", "--name-only", "HEAD", "--")
-	$未跟踪文本 = 尝试读取-Git文本 @("ls-files", "--others", "--exclude-standard")
-	$远端更改 = @($远端更改文本 -split '\r?\n' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
-	$本地更改 = @($本地更改文本 -split '\r?\n' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
-	$未跟踪 = @($未跟踪文本 -split '\r?\n' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+	$远端更改 = @(读取-Git路径列表 @("diff", "--name-only", "HEAD", $目标提交, "--"))
+	$本地更改 = @(读取-Git路径列表 @("diff", "--name-only", "HEAD", "--"))
+	$未跟踪 = @(读取-Git路径列表 @("ls-files", "--others", "--exclude-standard"))
 	$本地候选 = @($本地更改) + @($未跟踪)
 	return @($本地候选 | Where-Object { $远端更改 -contains $_ } | Select-Object -Unique)
 }
