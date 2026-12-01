@@ -70,7 +70,7 @@
             Tags         = @('git', 'GitHub', '代理', '提取', '拉取', '镜像', '加速', '中国')
             LicenseUri   = 'https://opensource.org/licenses/MIT'
             ProjectUri   = 'https://github.com/Ebola-Chan-bot/GitHub-Acceleration'
-            ReleaseNotes = '推送后自动跟踪'
+            ReleaseNotes = '推送后自动跟踪。修复拉取时检测到非ASCII冲突文件名乱码问题。'
         }
     }
 }
